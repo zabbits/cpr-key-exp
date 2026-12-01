@@ -16,7 +16,8 @@ export interface PluginHost {
 }
 
 export interface KeyExpirationItem {
-  id: string
+  keyRef: string
+  maskedId: string
   name: string
   enabled: boolean
   expiresAtMs: number | null
@@ -30,14 +31,14 @@ export interface KeyListResponse {
 }
 
 export interface SetExpirationResponse {
-  clientKeyId: string
+  keyRef: string
   expiresAtMs: number
   version: number
   serverNowMs: number
 }
 
 export interface ClearExpirationResponse {
-  clientKeyId: string
+  keyRef: string
   deleted: boolean
   serverNowMs: number
 }
@@ -112,7 +113,7 @@ export function listKeys(params?: { cursor?: string, limit?: number }): Promise<
 }
 
 export function setExpiration(input: {
-  clientKeyId: string
+  keyRef: string
   expiresAtMs: number
   expectedVersion?: number | null
 }): Promise<SetExpirationResponse> {
@@ -120,7 +121,7 @@ export function setExpiration(input: {
 }
 
 export function clearExpiration(input: {
-  clientKeyId: string
+  keyRef: string
   expectedVersion: number
 }): Promise<ClearExpirationResponse> {
   return request<ClearExpirationResponse>('POST', 'api/expiration/clear', { data: input })

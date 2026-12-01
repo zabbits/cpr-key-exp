@@ -29,7 +29,11 @@ pub fn manifest() -> Result<Manifest, ManifestError> {
 ///
 /// 清单与处理器声明不一致时返回错误
 pub fn plugin() -> Result<ComposedPlugin, AuthorError> {
+    let handler = management::Handler::new();
     PluginBuilder::from_json(MANIFEST_JSON)?
-        .management(management::registration(), management::handle)?
+        .management(management::registration(), move |call| {
+            let handler = handler.clone();
+            async move { handler.handle(call).await }
+        })?
         .build()
 }

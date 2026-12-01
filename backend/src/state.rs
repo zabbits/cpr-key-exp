@@ -1,3 +1,5 @@
+use std::{collections::HashMap, sync::Mutex};
+
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::{
@@ -14,12 +16,81 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::STATE_NAMESPACE;
 
-const MAX_CLIENT_KEY_ID_CHARS: usize = 128;
+const MAX_KEY_REFS: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExpirationRecord {
     pub expires_at_ms: i64,
+}
+
+/// 在进程内维护「不透明句柄 <-> 真实 Key ID」映射，避免将完整 Key ID 返回给前端
+#[derive(Default)]
+pub(crate) struct KeyRefRegistry {
+    inner: Mutex<KeyRefInner>,
+}
+
+#[derive(Default)]
+struct KeyRefInner {
+    generation: u64,
+    next_seq: u64,
+    id_to_ref: HashMap<String, String>,
+    ref_to_id: HashMap<String, String>,
+}
+
+impl KeyRefRegistry {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn register(&self, real_id: &str) -> String {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = inner.id_to_ref.get(real_id) {
+            return existing.clone();
+        }
+        if inner.id_to_ref.len() >= MAX_KEY_REFS {
+            inner.id_to_ref.clear();
+            inner.ref_to_id.clear();
+            inner.generation = inner.generation.saturating_add(1);
+            inner.next_seq = 0;
+        }
+        inner.next_seq = inner.next_seq.saturating_add(1);
+        let key_ref = format!("kr_{}_{}", inner.generation, inner.next_seq);
+        inner.id_to_ref.insert(real_id.to_owned(), key_ref.clone());
+        inner.ref_to_id.insert(key_ref.clone(), real_id.to_owned());
+        key_ref
+    }
+
+    pub(crate) fn resolve(&self, key_ref: &str) -> Option<String> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.ref_to_id.get(key_ref).cloned()
+    }
+}
+
+/// 脱敏展示 Key ID，确保后端永不返回完整标识符
+#[must_use]
+pub(crate) fn mask_key_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    match chars.len() {
+        0..=4 => "••••".to_owned(),
+        5..=8 => format!("{}••••{}", chars[0], chars[chars.len() - 1]),
+        9..=15 => {
+            let prefix: String = chars[..3].iter().collect();
+            let suffix: String = chars[chars.len() - 3..].iter().collect();
+            format!("{prefix}••••{suffix}")
+        }
+        _ => {
+            let prefix: String = chars[..6].iter().collect();
+            let suffix: String = chars[chars.len() - 4..].iter().collect();
+            format!("{prefix}••••{suffix}")
+        }
+    }
 }
 
 #[must_use]
@@ -37,17 +108,14 @@ pub(crate) fn validate_expires_at_ms(expires_at_ms: i64) -> Result<i64, String> 
     Ok(expires_at_ms)
 }
 
-pub(crate) fn validate_client_key_id(id: &str) -> Result<(), String> {
-    if id.is_empty() || id.trim() != id {
-        return Err("clientKeyId 不能为空或包含首尾空白".to_owned());
-    }
-    if id.chars().count() > MAX_CLIENT_KEY_ID_CHARS || id.len() > 256 {
-        return Err(format!(
-            "clientKeyId 长度不能超过 {MAX_CLIENT_KEY_ID_CHARS} 个字符"
-        ));
-    }
-    if id.chars().any(char::is_control) {
-        return Err("clientKeyId 不能包含控制字符".to_owned());
+pub(crate) fn validate_key_ref(value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err("keyRef 参数无效".to_owned());
     }
     Ok(())
 }

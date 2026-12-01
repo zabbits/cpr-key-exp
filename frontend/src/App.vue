@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { DatePickerShortcut, DatePickerValue, TagProps } from '@codex-proxy/ui'
 import type { KeyExpirationItem } from '@/api'
 import {
   createNotification,
@@ -6,19 +7,25 @@ import {
   ZCard,
   ZConfigProvider,
   ZConfirmDialog,
+  ZDatePicker,
   ZDialog,
   ZEmpty,
   ZFormItem,
   ZIconButton,
+  ZScrollbar,
+  ZTag,
 } from '@codex-proxy/ui'
 import { zhHans } from '@codex-proxy/ui/locale'
-import { Clock, LoaderCircle, RefreshCw, RotateCcw } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId } from 'vue'
+import { CalendarClock, KeyRound, RefreshCw, RotateCcw } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { clearExpiration, listKeys, PluginApiError, setExpiration } from '@/api'
-import { formatLocalDateTime, parseDatetimeLocal, toDatetimeLocalValue } from '@/format'
+import { formatDateTime, formatRelativeDeadline, MAX_TIMESTAMP_MS, validateExpirationDate } from '@/format'
+
+const DAY_MS = 86_400_000
+const MINUTE_MS = 60_000
+const SKELETON_CARD_COUNT = 3
 
 const notification = createNotification({ locale: zhHans })
-const datetimeInputId = useId()
 
 const items = ref<KeyExpirationItem[]>([])
 const nextCursor = shallowRef<string | null>(null)
@@ -30,14 +37,29 @@ const error = shallowRef<string | null>(null)
 
 const editingTarget = shallowRef<KeyExpirationItem | null>(null)
 const dialogOpen = shallowRef(false)
-const datetimeValue = shallowRef('')
-const initialDatetimeValue = shallowRef('')
+const selectedDate = shallowRef<Date | null>(null)
 const validationError = shallowRef<string | null>(null)
 
 const clearingTarget = shallowRef<KeyExpirationItem | null>(null)
 const clearConfirmOpen = shallowRef(false)
 
 const rowActionDisabled = computed(() => loading.value || loadingMore.value || saving.value)
+
+const configuredCount = computed(() => items.value.filter(item => item.expiresAtMs !== null).length)
+const expiredCount = computed(() => items.value.filter(item => isExpired(item)).length)
+
+const selectedPreview = computed(() => {
+  const checked = validateExpirationDate(selectedDate.value)
+  if (!checked.ok)
+    return null
+  const relative = formatRelativeDeadline(checked.timestampMs, serverNowMs.value)
+  return {
+    expired: checked.timestampMs <= serverNowMs.value,
+    text: checked.timestampMs <= serverNowMs.value
+      ? `该时间早于当前时间（${relative}），保存后将标记为已过期`
+      : `距离到期：${relative}`,
+  }
+})
 
 let serverOffsetMs = 0
 let requestEpoch = 0
@@ -57,12 +79,52 @@ function handleVisibilityChange() {
     tickNow()
 }
 
-function statusInfo(item: KeyExpirationItem): { text: string, cls: string } {
+function isExpired(item: KeyExpirationItem): boolean {
+  return item.expiresAtMs !== null && serverNowMs.value >= item.expiresAtMs
+}
+
+function statusMeta(item: KeyExpirationItem): { label: string, type: NonNullable<TagProps['type']> } {
   if (item.expiresAtMs === null)
-    return { text: '未设置', cls: 'bg-z-fill-secondary text-z-text-secondary' }
-  if (serverNowMs.value >= item.expiresAtMs)
-    return { text: '已过期', cls: 'bg-z-error-container text-z-error-on-container' }
-  return { text: '未过期', cls: 'bg-z-success-container text-z-success-on-container' }
+    return { label: '未设置', type: 'default' }
+  if (isExpired(item))
+    return { label: '已过期', type: 'danger' }
+  return { label: '未过期', type: 'success' }
+}
+
+function futureDate(days: number): Date {
+  tickNow()
+  const rounded = Math.ceil((serverNowMs.value + days * DAY_MS) / MINUTE_MS) * MINUTE_MS
+  return new Date(Math.min(rounded, MAX_TIMESTAMP_MS))
+}
+
+const dateShortcuts: DatePickerShortcut[] = [
+  {
+    text: '7 天后',
+    value: () => futureDate(7),
+  },
+  {
+    text: '30 天后',
+    value: () => futureDate(30),
+  },
+  {
+    text: '90 天后',
+    value: () => futureDate(90),
+  },
+  {
+    text: '1 年后',
+    value: () => futureDate(365),
+  },
+]
+
+function isDisabledDate(date: Date): boolean {
+  return date.getFullYear() < 1970 || date.getTime() > MAX_TIMESTAMP_MS
+}
+
+function handleDateChange(value: DatePickerValue) {
+  validationError.value = null
+  selectedDate.value = value instanceof Date && Number.isFinite(value.getTime())
+    ? value
+    : null
 }
 
 async function refresh() {
@@ -100,9 +162,9 @@ async function loadMore() {
     const res = await listKeys({ cursor: nextCursor.value, limit: 100 })
     if (epoch !== requestEpoch)
       return
-    const seen = new Set(items.value.map(item => item.id))
+    const seen = new Set(items.value.map(item => item.keyRef))
     for (const item of res.items) {
-      if (!seen.has(item.id))
+      if (!seen.has(item.keyRef))
         items.value.push(item)
     }
     nextCursor.value = res.nextCursor
@@ -129,10 +191,9 @@ function openEdit(item: KeyExpirationItem) {
   tickNow()
   editingTarget.value = { ...item }
   validationError.value = null
-  const initialMs = item.expiresAtMs ?? (serverNowMs.value + 7 * 86_400_000)
-  const formatted = toDatetimeLocalValue(initialMs)
-  datetimeValue.value = formatted
-  initialDatetimeValue.value = formatted
+  selectedDate.value = item.expiresAtMs !== null
+    ? new Date(item.expiresAtMs)
+    : futureDate(7)
   dialogOpen.value = true
 }
 
@@ -150,8 +211,11 @@ async function handleWriteFailure(cause: unknown, fallbackMessage: string, close
     closeDialog()
     await refresh()
     if (isConflict) {
+      const isSessionStale = cause.message.includes('会话')
       notification.warning({
-        message: error.value ? '过期记录已在其他位置更新，请重试刷新列表' : '过期记录已在其他位置更新，已刷新列表',
+        message: error.value
+          ? (isSessionStale ? '列表会话已更新，请重试刷新列表' : '到期记录已在其他位置更新，请重试刷新列表')
+          : (isSessionStale ? '列表会话已更新，已重新加载列表' : '到期记录已在其他位置更新，已刷新列表'),
       })
     }
     else {
@@ -172,26 +236,29 @@ async function handleSave() {
   const target = editingTarget.value
   if (!target || saving.value)
     return
-  if (target.expiresAtMs !== null && datetimeValue.value === initialDatetimeValue.value) {
+
+  const checked = validateExpirationDate(selectedDate.value)
+  if (!checked.ok) {
+    validationError.value = checked.message
+    return
+  }
+
+  if (target.expiresAtMs !== null && checked.timestampMs === target.expiresAtMs) {
     dialogOpen.value = false
     return
   }
-  const parsed = parseDatetimeLocal(datetimeValue.value)
-  if (!parsed.ok) {
-    validationError.value = parsed.message
-    return
-  }
+
   validationError.value = null
   saving.value = true
   try {
     const saved = await setExpiration({
-      clientKeyId: target.id,
-      expiresAtMs: parsed.timestampMs,
+      keyRef: target.keyRef,
+      expiresAtMs: checked.timestampMs,
       expectedVersion: target.version,
     })
     requestEpoch += 1
     syncServerNow(saved.serverNowMs)
-    const index = items.value.findIndex(item => item.id === saved.clientKeyId)
+    const index = items.value.findIndex(item => item.keyRef === saved.keyRef)
     if (index !== -1) {
       items.value[index] = {
         ...items.value[index],
@@ -200,10 +267,10 @@ async function handleSave() {
       }
     }
     dialogOpen.value = false
-    notification.success({ message: '已保存过期时间' })
+    notification.success({ message: '已保存到期时间' })
   }
   catch (cause) {
-    await handleWriteFailure(cause, '保存过期时间失败', () => {
+    await handleWriteFailure(cause, '保存到期时间失败', () => {
       dialogOpen.value = false
     })
   }
@@ -219,12 +286,12 @@ async function handleConfirmClear() {
   saving.value = true
   try {
     const cleared = await clearExpiration({
-      clientKeyId: target.id,
+      keyRef: target.keyRef,
       expectedVersion: target.version,
     })
     requestEpoch += 1
     syncServerNow(cleared.serverNowMs)
-    const index = items.value.findIndex(item => item.id === target.id)
+    const index = items.value.findIndex(item => item.keyRef === cleared.keyRef)
     if (index !== -1) {
       items.value[index] = {
         ...items.value[index],
@@ -233,10 +300,10 @@ async function handleConfirmClear() {
       }
     }
     clearConfirmOpen.value = false
-    notification.success({ message: '已清除过期记录' })
+    notification.success({ message: '已清除到期时间' })
   }
   catch (cause) {
-    await handleWriteFailure(cause, '清除过期记录失败', () => {
+    await handleWriteFailure(cause, '清除到期时间失败', () => {
       clearConfirmOpen.value = false
     })
   }
@@ -261,8 +328,26 @@ onBeforeUnmount(() => {
 <template>
   <ZConfigProvider :locale="zhHans">
     <main class="flex min-w-0 flex-col gap-3 font-sans text-z-text">
-      <div class="flex items-center justify-end">
+      <div class="flex min-h-8 items-center justify-between gap-3">
+        <p
+          v-if="items.length > 0"
+          class="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-z-xs text-z-text-secondary tabular-nums"
+        >
+          <span>{{ nextCursor ? `已加载 ${items.length} 个 Key` : `${items.length} 个 Key` }}</span>
+          <template v-if="configuredCount > 0">
+            <span aria-hidden="true" class="text-z-text-quaternary">·</span>
+            <span>{{ configuredCount }} 个已设期限</span>
+          </template>
+          <template v-if="expiredCount > 0">
+            <span aria-hidden="true" class="text-z-text-quaternary">·</span>
+            <span class="font-medium text-z-error-text">{{ expiredCount }} 个已过期</span>
+          </template>
+        </p>
+        <div v-else />
+
         <ZIconButton
+          variant="solid"
+          size="small"
           aria-label="刷新 Key 列表"
           :loading="loading"
           :disabled="loadingMore || saving"
@@ -274,7 +359,7 @@ onBeforeUnmount(() => {
 
       <div
         v-if="error"
-        class="flex items-center justify-between gap-3 rounded-z bg-z-error-container px-4 py-3 text-z-sm text-z-error-on-container"
+        class="flex items-center justify-between gap-3 rounded-z-lg bg-z-error-container px-4 py-3 text-z-sm text-z-error-on-container"
         role="alert"
       >
         <span>{{ error }}</span>
@@ -283,83 +368,130 @@ onBeforeUnmount(() => {
         </ZButton>
       </div>
 
-      <ZCard v-if="!error || items.length > 0" padding="none">
+      <template v-if="!error || items.length > 0">
         <div
           v-if="loading && items.length === 0"
-          class="flex items-center justify-center gap-2 py-12 text-z-sm text-z-text-secondary"
+          class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,21rem),1fr))] gap-4"
           role="status"
+          aria-label="正在加载 Client Key"
+          aria-busy="true"
         >
-          <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-          <span>正在加载 Client Key 列表…</span>
+          <ZCard
+            v-for="index in SKELETON_CARD_COUNT"
+            :key="index"
+            padding="none"
+          >
+            <div class="flex flex-col gap-4 p-5">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex flex-1 flex-col gap-2">
+                  <div class="h-4 w-32 rounded-z-sm bg-z-fill-tertiary animate-z-skeleton motion-reduce:animate-none" />
+                  <div class="h-3 w-24 rounded-z-sm bg-z-fill-tertiary animate-z-skeleton motion-reduce:animate-none" />
+                </div>
+                <div class="h-5 w-14 rounded-full bg-z-fill-tertiary animate-z-skeleton motion-reduce:animate-none" />
+              </div>
+              <div class="h-16 rounded-z-lg bg-z-fill-alter animate-z-skeleton motion-reduce:animate-none" />
+              <div class="h-7 w-24 rounded-z bg-z-fill-tertiary animate-z-skeleton motion-reduce:animate-none" />
+            </div>
+          </ZCard>
         </div>
 
-        <div v-else-if="items.length === 0" class="py-10">
-          <ZEmpty description="当前网关还没有 Client Key" />
-        </div>
+        <ZEmpty
+          v-else-if="items.length === 0"
+          :icon="KeyRound"
+          title="暂无 Client Key"
+          description="当前网关还没有已创建的 Client Key"
+          surface="none"
+          class="py-12"
+        />
 
-        <div v-else class="max-h-[max(240px,calc(var(--plugin-viewport-height,640px)-8rem))] overflow-auto">
-          <table class="w-full min-w-[540px] border-collapse text-left text-z-sm">
-            <thead class="sticky top-0 z-10 bg-(--z-card-bg)">
-              <tr class="border-b border-z-border-secondary text-z-xs font-medium text-z-text-secondary">
-                <th scope="col" class="px-4 py-2.5">
-                  Client Key
-                </th>
-                <th scope="col" class="px-4 py-2.5">
-                  状态
-                </th>
-                <th scope="col" class="px-4 py-2.5">
-                  过期时间
-                </th>
-                <th scope="col" class="px-4 py-2.5 text-right">
-                  操作
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-z-border-secondary">
-              <tr
-                v-for="item in items"
-                :key="item.id"
-                class="transition-colors hover:bg-z-table-row-hover-bg"
+        <ZScrollbar
+          v-else
+          max-height="max(320px, calc(var(--plugin-viewport-height, 640px) - 5.5rem))"
+          class="-m-1"
+        >
+          <ul
+            class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,21rem),1fr))] gap-4 p-1"
+            aria-label="Client Key 到期记录"
+          >
+            <li v-for="item in items" :key="item.keyRef" class="min-w-0">
+              <ZCard
+                as="article"
+                padding="none"
+                class="h-full transition-[transform,box-shadow] duration-200 ease-out hover:-translate-y-0.5 hover:shadow-z-secondary motion-reduce:transition-none motion-reduce:hover:translate-y-0"
               >
-                <td class="px-4 py-3 align-middle">
-                  <div class="flex flex-col gap-0.5">
-                    <div class="flex items-center gap-2">
-                      <span class="font-medium text-z-text">{{ item.name }}</span>
-                      <span
-                        v-if="!item.enabled"
-                        class="inline-flex items-center rounded-z-sm bg-z-fill-tertiary px-1.5 py-0.5 text-z-xs text-z-text-tertiary"
+                <div class="flex h-full flex-col justify-between gap-4 p-5">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="min-w-0 flex-1">
+                      <h2
+                        class="m-0 truncate text-[16px] leading-[1.3] font-heavy tracking-[-0.015em] text-z-text"
+                        :title="item.name"
                       >
-                        原生已停用
+                        {{ item.name }}
+                      </h2>
+                      <p class="mt-1 mb-0 truncate font-mono text-z-xs tracking-[0.02em] text-z-text-tertiary">
+                        {{ item.maskedId }}
+                      </p>
+                    </div>
+
+                    <div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                      <ZTag round size="small" :type="statusMeta(item).type">
+                        {{ statusMeta(item).label }}
+                      </ZTag>
+                      <ZTag v-if="!item.enabled" round size="small" type="default">
+                        已停用
+                      </ZTag>
+                    </div>
+                  </div>
+
+                  <div
+                    class="rounded-z-lg px-3.5 py-3"
+                    :class="isExpired(item) ? 'bg-z-error-container/50' : 'bg-z-fill-alter'"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[11px] leading-none font-medium tracking-[0.02em] text-z-text-tertiary">
+                        到期时间
+                      </span>
+                      <span
+                        v-if="item.expiresAtMs !== null"
+                        class="text-[11px] leading-none font-medium tabular-nums"
+                        :class="isExpired(item) ? 'text-z-error-text' : 'text-z-text-secondary'"
+                      >
+                        {{ formatRelativeDeadline(item.expiresAtMs, serverNowMs) }}
                       </span>
                     </div>
-                    <span class="font-mono text-z-xs text-z-text-tertiary">{{ item.id }}</span>
+
+                    <p
+                      v-if="item.expiresAtMs !== null"
+                      class="mt-1.5 mb-0 text-[15px] leading-[1.35] font-heavy tracking-[-0.01em] tabular-nums"
+                      :class="isExpired(item) ? 'text-z-error-text' : 'text-z-text'"
+                    >
+                      {{ formatDateTime(item.expiresAtMs) }}
+                    </p>
+                    <p
+                      v-else
+                      class="mt-1.5 mb-0 text-z-sm leading-[1.4] text-z-text-tertiary"
+                    >
+                      暂未设置到期时间
+                    </p>
                   </div>
-                </td>
 
-                <td class="px-4 py-3 align-middle">
-                  <span
-                    class="inline-flex items-center rounded-z-sm px-2 py-0.5 text-z-xs font-medium"
-                    :class="statusInfo(item).cls"
-                  >
-                    {{ statusInfo(item).text }}
-                  </span>
-                </td>
-
-                <td class="px-4 py-3 align-middle font-mono text-z-sm">
-                  <span v-if="item.expiresAtMs !== null">{{ formatLocalDateTime(item.expiresAtMs) }}</span>
-                  <span v-else class="text-z-text-tertiary">—</span>
-                </td>
-
-                <td class="px-4 py-3 text-right align-middle">
-                  <div class="inline-flex items-center justify-end gap-1.5">
-                    <ZButton size="small" :disabled="rowActionDisabled" @click="openEdit(item)">
-                      <Clock class="size-3.5" aria-hidden="true" />
-                      {{ item.expiresAtMs !== null ? '修改' : '设置' }}
+                  <div class="flex items-center justify-between gap-2 pt-0.5">
+                    <ZButton
+                      size="small"
+                      :type="item.expiresAtMs === null ? 'primary' : 'default'"
+                      :variant="item.expiresAtMs === null ? 'plain' : 'solid'"
+                      :disabled="rowActionDisabled"
+                      @click="openEdit(item)"
+                    >
+                      <CalendarClock class="size-3.5" aria-hidden="true" />
+                      {{ item.expiresAtMs !== null ? '调整时间' : '设置到期时间' }}
                     </ZButton>
+
                     <ZButton
                       v-if="item.expiresAtMs !== null"
-                      variant="text"
                       size="small"
+                      variant="text"
+                      type="danger"
                       :disabled="rowActionDisabled"
                       @click="openClear(item)"
                     >
@@ -367,48 +499,55 @@ onBeforeUnmount(() => {
                       清除
                     </ZButton>
                   </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                </div>
+              </ZCard>
+            </li>
+          </ul>
 
-        <div
-          v-if="nextCursor"
-          class="flex justify-center border-t border-z-border-secondary px-4 py-3"
-        >
-          <ZButton size="small" :loading="loadingMore" :disabled="loading || saving" @click="loadMore">
-            加载更多
-          </ZButton>
-        </div>
-      </ZCard>
+          <div v-if="nextCursor" class="flex justify-center pt-5 pb-2">
+            <ZButton size="small" :loading="loadingMore" :disabled="loading || saving" @click="loadMore">
+              加载更多
+            </ZButton>
+          </div>
+        </ZScrollbar>
+      </template>
 
       <ZDialog
         v-model="dialogOpen"
         destroy-on-close
-        :title="editingTarget?.expiresAtMs ? '修改过期时间' : '设置过期时间'"
-        :description="editingTarget ? `${editingTarget.name}（${editingTarget.id}）` : undefined"
+        :title="editingTarget?.expiresAtMs != null ? '调整到期时间' : '设置到期时间'"
+        :description="editingTarget ? `${editingTarget.name} · ${editingTarget.maskedId}` : undefined"
         width="26rem"
         :show-close="!saving"
         :close-on-click-modal="!saving"
         :close-on-press-escape="!saving"
       >
         <div class="flex flex-col gap-3">
-          <ZFormItem label="过期时间">
-            <input
-              :id="datetimeInputId"
-              v-model="datetimeValue"
-              type="datetime-local"
-              min="1970-01-01T00:01"
-              max="9999-12-31T23:59"
-              aria-label="过期时间"
+          <ZFormItem label="到期时间">
+            <ZDatePicker
+              :model-value="selectedDate"
+              type="datetime"
+              class="w-full"
+              :clearable="false"
+              :automatic-dropdown="false"
               :disabled="saving"
-              class="h-9 w-full rounded-z bg-z-input-bg px-3 text-z-sm text-z-text outline-none transition-shadow hover:shadow-z-input-hover focus:shadow-z-input-active disabled:opacity-60"
-              @keydown.enter.prevent="handleSave"
-            >
+              :disabled-date="isDisabledDate"
+              :shortcuts="dateShortcuts"
+              placeholder="选择到期日期与时间"
+              aria-label="到期时间"
+              @update:model-value="handleDateChange"
+            />
           </ZFormItem>
+
           <p v-if="validationError" class="m-0 text-z-xs text-z-error-text" role="alert">
             {{ validationError }}
+          </p>
+          <p
+            v-else-if="selectedPreview"
+            class="m-0 text-z-xs tabular-nums"
+            :class="selectedPreview.expired ? 'text-z-error-text' : 'text-z-text-secondary'"
+          >
+            {{ selectedPreview.text }}
           </p>
         </div>
 
@@ -426,14 +565,18 @@ onBeforeUnmount(() => {
 
       <ZConfirmDialog
         v-model="clearConfirmOpen"
-        title="清除过期记录"
-        :description="clearingTarget ? `${clearingTarget.name}（${clearingTarget.id}）` : undefined"
-        confirm-text="清除记录"
+        destructive
+        title="清除到期时间"
+        :description="clearingTarget ? `${clearingTarget.name} · ${clearingTarget.maskedId}` : undefined"
+        confirm-text="清除"
         :loading="saving"
         @confirm="handleConfirmClear"
       >
-        <p class="m-0 text-z-sm text-z-text-secondary">
-          清除后仅移除本插件记录的过期时间，不影响宿主 Key 的启用状态。
+        <p
+          v-if="clearingTarget?.expiresAtMs != null"
+          class="m-0 text-z-sm text-z-text-secondary"
+        >
+          将移除当前记录的到期时间（<span class="font-medium text-z-text tabular-nums">{{ formatDateTime(clearingTarget.expiresAtMs) }}</span>），不影响该 Key 在网关中的状态。
         </p>
       </ZConfirmDialog>
     </main>

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::management::{
@@ -10,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::state::{
-    ExpirationRecord, delete_expiration, ensure_key_exists, get_expiration, list_keys, now_ms,
-    put_expiration, validate_client_key_id, validate_cursor, validate_expires_at_ms,
+    ExpirationRecord, KeyRefRegistry, delete_expiration, ensure_key_exists, get_expiration,
+    list_keys, mask_key_id, now_ms, put_expiration, validate_cursor, validate_expires_at_ms,
+    validate_key_ref,
 };
 
 const JSON_CONTENT_TYPE: &str = "application/json";
@@ -19,10 +22,143 @@ const MAX_BODY_BYTES: usize = 4 * 1024;
 const DEFAULT_PAGE_LIMIT: u16 = 100;
 const MAX_PAGE_LIMIT: u16 = 200;
 
+#[derive(Clone)]
+pub(crate) struct Handler {
+    key_refs: Arc<KeyRefRegistry>,
+}
+
+impl Handler {
+    pub(crate) fn new() -> Self {
+        Self {
+            key_refs: Arc::new(KeyRefRegistry::new()),
+        }
+    }
+
+    pub(crate) async fn handle(
+        &self,
+        call: TypedCall<ManagementRequest>,
+    ) -> Result<TypedReply<ManagementResponse>, PluginFault> {
+        self.dispatch(call).await.or_else(ApiError::into_reply)
+    }
+
+    async fn dispatch(
+        &self,
+        call: TypedCall<ManagementRequest>,
+    ) -> Result<TypedReply<ManagementResponse>, ApiError> {
+        if call.payload.len() > MAX_BODY_BYTES {
+            return Err(ApiError::invalid("请求正文超过允许大小"));
+        }
+        match (call.request.method.as_str(), call.request.path.as_str()) {
+            ("GET", "api/keys") => self.list(call).await,
+            ("POST", "api/expiration/set") => {
+                ensure_empty_query(&call.request.query)?;
+                self.set(call).await
+            }
+            ("POST", "api/expiration/clear") => {
+                ensure_empty_query(&call.request.query)?;
+                self.clear(call).await
+            }
+            _ => Err(ApiError::not_found("未找到插件管理接口")),
+        }
+    }
+
+    async fn list(
+        &self,
+        call: TypedCall<ManagementRequest>,
+    ) -> Result<TypedReply<ManagementResponse>, ApiError> {
+        if !call.payload.is_empty() {
+            return Err(ApiError::invalid("GET 接口不接受请求正文"));
+        }
+        let (cursor, limit) = parse_list_query(&call.request.query)?;
+        let page = list_keys(&call.host, cursor, limit).await?;
+        let mut items = Vec::with_capacity(page.keys.len());
+        for key in page.keys {
+            let state = get_expiration(&call.host, &key.id).await?;
+            let (expires_at_ms, version) = match state {
+                Some((record, version)) => (Some(record.expires_at_ms), Some(version)),
+                None => (None, None),
+            };
+            let key_ref = self.key_refs.register(&key.id);
+            let masked_id = mask_key_id(&key.id);
+            items.push(KeyItem {
+                key_ref,
+                masked_id,
+                name: key.name,
+                enabled: key.enabled,
+                expires_at_ms,
+                version,
+            });
+        }
+        json_reply(&KeyListResponse {
+            server_now_ms: now_ms(),
+            items,
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    async fn set(
+        &self,
+        call: TypedCall<ManagementRequest>,
+    ) -> Result<TypedReply<ManagementResponse>, ApiError> {
+        let body: SetExpirationBody = serde_json::from_slice(&call.payload)
+            .map_err(|_| ApiError::invalid("请求 JSON 无效"))?;
+        validate_key_ref(&body.key_ref).map_err(ApiError::invalid)?;
+        let expires_at_ms =
+            validate_expires_at_ms(body.expires_at_ms).map_err(ApiError::invalid)?;
+        if body.expected_version == Some(0) {
+            return Err(ApiError::invalid("expectedVersion 必须大于 0 或省略"));
+        }
+
+        let client_key_id = self
+            .key_refs
+            .resolve(&body.key_ref)
+            .ok_or_else(ApiError::stale_ref)?;
+        ensure_key_exists(&call.host, &client_key_id).await?;
+        let version = put_expiration(
+            &call.host,
+            &client_key_id,
+            ExpirationRecord { expires_at_ms },
+            body.expected_version,
+        )
+        .await?;
+
+        json_reply(&SetExpirationResponse {
+            key_ref: body.key_ref,
+            expires_at_ms,
+            version,
+            server_now_ms: now_ms(),
+        })
+    }
+
+    async fn clear(
+        &self,
+        call: TypedCall<ManagementRequest>,
+    ) -> Result<TypedReply<ManagementResponse>, ApiError> {
+        let body: ClearExpirationBody = serde_json::from_slice(&call.payload)
+            .map_err(|_| ApiError::invalid("请求 JSON 无效"))?;
+        validate_key_ref(&body.key_ref).map_err(ApiError::invalid)?;
+        if body.expected_version == 0 {
+            return Err(ApiError::invalid("expectedVersion 必须大于 0"));
+        }
+
+        let client_key_id = self
+            .key_refs
+            .resolve(&body.key_ref)
+            .ok_or_else(ApiError::stale_ref)?;
+        let deleted = delete_expiration(&call.host, &client_key_id, body.expected_version).await?;
+        json_reply(&ClearExpirationResponse {
+            key_ref: body.key_ref,
+            deleted,
+            server_now_ms: now_ms(),
+        })
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct KeyItem {
-    id: String,
+    key_ref: String,
+    masked_id: String,
     name: String,
     enabled: bool,
     expires_at_ms: Option<i64>,
@@ -40,7 +176,7 @@ struct KeyListResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetExpirationBody {
-    client_key_id: String,
+    key_ref: String,
     expires_at_ms: i64,
     #[serde(default)]
     expected_version: Option<u64>,
@@ -49,7 +185,7 @@ struct SetExpirationBody {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetExpirationResponse {
-    client_key_id: String,
+    key_ref: String,
     expires_at_ms: i64,
     version: u64,
     server_now_ms: i64,
@@ -58,14 +194,14 @@ struct SetExpirationResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClearExpirationBody {
-    client_key_id: String,
+    key_ref: String,
     expected_version: u64,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClearExpirationResponse {
-    client_key_id: String,
+    key_ref: String,
     deleted: bool,
     server_now_ms: i64,
 }
@@ -93,6 +229,10 @@ impl ApiError {
 
     fn not_found(message: impl Into<String>) -> Self {
         Self::new(404, "not_found", message)
+    }
+
+    fn stale_ref() -> Self {
+        Self::new(409, "conflict", "列表会话已更新，请刷新后重试")
     }
 
     fn into_reply(self) -> Result<TypedReply<ManagementResponse>, PluginFault> {
@@ -149,115 +289,13 @@ pub(crate) fn registration() -> ManagementRegistration {
             .collect(),
         pages: vec![ManagementPage {
             id: "cpr-key-exp".to_owned(),
-            title: "Key 过期记录".to_owned(),
-            description: Some("仅记录 Client Key 的到期时间，不拦截请求或修改 Key 状态".to_owned()),
+            title: "cpr-key-exp".to_owned(),
+            description: None,
             entry: "web/index.html".to_owned(),
             icon: None,
         }],
         callbacks: Vec::new(),
     }
-}
-
-pub(crate) async fn handle(
-    call: TypedCall<ManagementRequest>,
-) -> Result<TypedReply<ManagementResponse>, PluginFault> {
-    dispatch(call).await.or_else(ApiError::into_reply)
-}
-
-async fn dispatch(
-    call: TypedCall<ManagementRequest>,
-) -> Result<TypedReply<ManagementResponse>, ApiError> {
-    if call.payload.len() > MAX_BODY_BYTES {
-        return Err(ApiError::invalid("请求正文超过允许大小"));
-    }
-    match (call.request.method.as_str(), call.request.path.as_str()) {
-        ("GET", "api/keys") => list(call).await,
-        ("POST", "api/expiration/set") => {
-            ensure_empty_query(&call.request.query)?;
-            set(call).await
-        }
-        ("POST", "api/expiration/clear") => {
-            ensure_empty_query(&call.request.query)?;
-            clear(call).await
-        }
-        _ => Err(ApiError::not_found("未找到插件管理接口")),
-    }
-}
-
-async fn list(
-    call: TypedCall<ManagementRequest>,
-) -> Result<TypedReply<ManagementResponse>, ApiError> {
-    if !call.payload.is_empty() {
-        return Err(ApiError::invalid("GET 接口不接受请求正文"));
-    }
-    let (cursor, limit) = parse_list_query(&call.request.query)?;
-    let page = list_keys(&call.host, cursor, limit).await?;
-    let mut items = Vec::with_capacity(page.keys.len());
-    for key in page.keys {
-        let state = get_expiration(&call.host, &key.id).await?;
-        let (expires_at_ms, version) = match state {
-            Some((record, version)) => (Some(record.expires_at_ms), Some(version)),
-            None => (None, None),
-        };
-        items.push(KeyItem {
-            id: key.id,
-            name: key.name,
-            enabled: key.enabled,
-            expires_at_ms,
-            version,
-        });
-    }
-    json_reply(&KeyListResponse {
-        server_now_ms: now_ms(),
-        items,
-        next_cursor: page.next_cursor,
-    })
-}
-
-async fn set(
-    call: TypedCall<ManagementRequest>,
-) -> Result<TypedReply<ManagementResponse>, ApiError> {
-    let body: SetExpirationBody =
-        serde_json::from_slice(&call.payload).map_err(|_| ApiError::invalid("请求 JSON 无效"))?;
-    validate_client_key_id(&body.client_key_id).map_err(ApiError::invalid)?;
-    let expires_at_ms = validate_expires_at_ms(body.expires_at_ms).map_err(ApiError::invalid)?;
-    if body.expected_version == Some(0) {
-        return Err(ApiError::invalid("expectedVersion 必须大于 0 或省略"));
-    }
-
-    ensure_key_exists(&call.host, &body.client_key_id).await?;
-    let version = put_expiration(
-        &call.host,
-        &body.client_key_id,
-        ExpirationRecord { expires_at_ms },
-        body.expected_version,
-    )
-    .await?;
-
-    json_reply(&SetExpirationResponse {
-        client_key_id: body.client_key_id,
-        expires_at_ms,
-        version,
-        server_now_ms: now_ms(),
-    })
-}
-
-async fn clear(
-    call: TypedCall<ManagementRequest>,
-) -> Result<TypedReply<ManagementResponse>, ApiError> {
-    let body: ClearExpirationBody =
-        serde_json::from_slice(&call.payload).map_err(|_| ApiError::invalid("请求 JSON 无效"))?;
-    validate_client_key_id(&body.client_key_id).map_err(ApiError::invalid)?;
-    if body.expected_version == 0 {
-        return Err(ApiError::invalid("expectedVersion 必须大于 0"));
-    }
-
-    let deleted = delete_expiration(&call.host, &body.client_key_id, body.expected_version).await?;
-    json_reply(&ClearExpirationResponse {
-        client_key_id: body.client_key_id,
-        deleted,
-        server_now_ms: now_ms(),
-    })
 }
 
 fn ensure_empty_query(query: &str) -> Result<(), ApiError> {
