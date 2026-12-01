@@ -11,12 +11,11 @@ import {
   ZDialog,
   ZEmpty,
   ZFormItem,
-  ZIconButton,
   ZScrollbar,
   ZTag,
 } from '@codex-proxy/ui'
 import { zhHans } from '@codex-proxy/ui/locale'
-import { CalendarClock, KeyRound, RefreshCw, RotateCcw } from '@lucide/vue'
+import { CalendarClock, KeyRound, RotateCcw } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { clearExpiration, listKeys, PluginApiError, setExpiration } from '@/api'
 import { formatDateTime, formatRelativeDeadline, MAX_TIMESTAMP_MS, validateExpirationDate } from '@/format'
@@ -44,22 +43,6 @@ const clearingTarget = shallowRef<KeyExpirationItem | null>(null)
 const clearConfirmOpen = shallowRef(false)
 
 const rowActionDisabled = computed(() => loading.value || loadingMore.value || saving.value)
-
-const configuredCount = computed(() => items.value.filter(item => item.expiresAtMs !== null).length)
-const expiredCount = computed(() => items.value.filter(item => isExpired(item)).length)
-
-const selectedPreview = computed(() => {
-  const checked = validateExpirationDate(selectedDate.value)
-  if (!checked.ok)
-    return null
-  const relative = formatRelativeDeadline(checked.timestampMs, serverNowMs.value)
-  return {
-    expired: checked.timestampMs <= serverNowMs.value,
-    text: checked.timestampMs <= serverNowMs.value
-      ? `该时间早于当前时间（${relative}），保存后将标记为已过期`
-      : `距离到期：${relative}`,
-  }
-})
 
 let serverOffsetMs = 0
 let requestEpoch = 0
@@ -328,35 +311,6 @@ onBeforeUnmount(() => {
 <template>
   <ZConfigProvider :locale="zhHans">
     <main class="flex min-w-0 flex-col gap-3 font-sans text-z-text">
-      <div class="flex min-h-8 items-center justify-between gap-3">
-        <p
-          v-if="items.length > 0"
-          class="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-z-xs text-z-text-secondary tabular-nums"
-        >
-          <span>{{ nextCursor ? `已加载 ${items.length} 个 Key` : `${items.length} 个 Key` }}</span>
-          <template v-if="configuredCount > 0">
-            <span aria-hidden="true" class="text-z-text-quaternary">·</span>
-            <span>{{ configuredCount }} 个已设期限</span>
-          </template>
-          <template v-if="expiredCount > 0">
-            <span aria-hidden="true" class="text-z-text-quaternary">·</span>
-            <span class="font-medium text-z-error-text">{{ expiredCount }} 个已过期</span>
-          </template>
-        </p>
-        <div v-else />
-
-        <ZIconButton
-          variant="solid"
-          size="small"
-          aria-label="刷新 Key 列表"
-          :loading="loading"
-          :disabled="loadingMore || saving"
-          @click="refresh"
-        >
-          <RefreshCw class="size-4" aria-hidden="true" />
-        </ZIconButton>
-      </div>
-
       <div
         v-if="error"
         class="flex items-center justify-between gap-3 rounded-z-lg bg-z-error-container px-4 py-3 text-z-sm text-z-error-on-container"
@@ -399,19 +353,18 @@ onBeforeUnmount(() => {
           v-else-if="items.length === 0"
           :icon="KeyRound"
           title="暂无 Client Key"
-          description="当前网关还没有已创建的 Client Key"
           surface="none"
           class="py-12"
         />
 
         <ZScrollbar
           v-else
-          max-height="max(320px, calc(var(--plugin-viewport-height, 640px) - 5.5rem))"
+          max-height="max(320px, calc(var(--plugin-viewport-height, 640px) - 1rem))"
           class="-m-1"
         >
           <ul
             class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,21rem),1fr))] gap-4 p-1"
-            aria-label="Client Key 到期记录"
+            aria-label="Client Key"
           >
             <li v-for="item in items" :key="item.keyRef" class="min-w-0">
               <ZCard
@@ -542,13 +495,6 @@ onBeforeUnmount(() => {
           <p v-if="validationError" class="m-0 text-z-xs text-z-error-text" role="alert">
             {{ validationError }}
           </p>
-          <p
-            v-else-if="selectedPreview"
-            class="m-0 text-z-xs tabular-nums"
-            :class="selectedPreview.expired ? 'text-z-error-text' : 'text-z-text-secondary'"
-          >
-            {{ selectedPreview.text }}
-          </p>
         </div>
 
         <template #footer>
@@ -576,7 +522,7 @@ onBeforeUnmount(() => {
           v-if="clearingTarget?.expiresAtMs != null"
           class="m-0 text-z-sm text-z-text-secondary"
         >
-          将移除当前记录的到期时间（<span class="font-medium text-z-text tabular-nums">{{ formatDateTime(clearingTarget.expiresAtMs) }}</span>），不影响该 Key 在网关中的状态。
+          确认清除当前到期时间（<span class="font-medium text-z-text tabular-nums">{{ formatDateTime(clearingTarget.expiresAtMs) }}</span>）？
         </p>
       </ZConfirmDialog>
     </main>
