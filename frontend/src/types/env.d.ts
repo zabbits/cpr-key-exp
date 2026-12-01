@@ -1,4 +1,4 @@
-import type { PluginHost } from '@/api/types'
+import type { PluginHost } from '@/api'
 
 declare global {
   interface Window {

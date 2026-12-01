@@ -1,4 +1,4 @@
-use cpr_key_exp::{PLUGIN_ID, PluginConfig, manifest, plugin};
+use cpr_key_exp::{PLUGIN_ID, manifest, plugin};
 use gateway_plugin_sdk::client::{PluginSession, SessionConfig, SessionError};
 
 #[tokio::main(flavor = "current_thread")]
@@ -10,13 +10,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let manifest = manifest()?;
-    let config = PluginConfig::from_value(&session.handshake().configuration)
-        .map_err(|_| SessionError::Handshake)?;
     if session.handshake().plugin_id != PLUGIN_ID
         || session.handshake().contributes != manifest.contributes
+        || !session
+            .handshake()
+            .configuration
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
     {
         return Err(SessionError::Handshake.into());
     }
-    session.run(plugin(config)?).await?;
+    session.run(plugin()?).await?;
     Ok(())
 }

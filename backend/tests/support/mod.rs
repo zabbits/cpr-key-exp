@@ -2,11 +2,10 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use cpr_key_exp::{PLUGIN_ID, PluginConfig, manifest, plugin};
+use cpr_key_exp::{PLUGIN_ID, manifest, plugin};
 use gateway_plugin_sdk::{
     CallContext, Frame, Handshake, Message, PROTOCOL_VERSION, PluginFault, ResolvedCallBudgets,
     Stage,
-    call::middleware::MiddlewareBodyFrame,
     client::{PluginSession, SessionConfig, read_frame, write_frame},
 };
 use serde_json::{Value, json};
@@ -30,18 +29,13 @@ pub struct Peer {
 
 impl Peer {
     pub async fn start() -> Self {
-        Self::start_with_config(json!({})).await
-    }
-
-    pub async fn start_with_config(configuration: Value) -> Self {
         let (host, transport) = tokio::io::duplex(PIPE_BUFFER_BYTES * 2);
         let (reader, writer) = tokio::io::split(transport);
         let task = tokio::spawn(async move {
             let session = PluginSession::accept(reader, writer, SessionConfig::default())
                 .await
                 .unwrap();
-            let config = PluginConfig::from_value(&session.handshake().configuration).unwrap();
-            session.run(plugin(config).unwrap()).await.unwrap();
+            session.run(plugin().unwrap()).await.unwrap();
         });
         let (reader, writer) = tokio::io::split(host);
         let mut peer = Self {
@@ -62,7 +56,7 @@ impl Peer {
                 instance_id: "test-instance".to_owned(),
                 generation: 1,
                 incarnation: "test-session".to_owned(),
-                configuration,
+                configuration: json!({}),
                 contributes: manifest.contributes,
             },
         }))
@@ -109,7 +103,7 @@ impl Peer {
                     incarnation: "test-session".to_owned(),
                     stage,
                     timeout_ms: u64::try_from(self.budgets.budget(stage).as_millis()).unwrap(),
-                    resource_stream: method == "middleware.handle",
+                    resource_stream: false,
                     resource_scope_id: "test-scope".to_owned(),
                     request_id: Some("test-request".to_owned()),
                     attempt_id: None,
@@ -121,14 +115,6 @@ impl Peer {
             payload,
         })
         .await;
-        if method == "middleware.handle" {
-            self.send(Frame::control(Message::Credit {
-                id,
-                bytes: 1024 * 1024,
-                frames: 128,
-            }))
-            .await;
-        }
         loop {
             let frame = self.receive().await;
             match frame.message {
@@ -165,20 +151,6 @@ impl Peer {
         }
     }
 
-    pub async fn read_middleware_body_frames(&mut self) -> Vec<MiddlewareBodyFrame> {
-        let mut frames = Vec::new();
-        loop {
-            let frame = self.receive().await;
-            match frame.message {
-                Message::Stream { .. } => {
-                    frames.push(MiddlewareBodyFrame::decode(&frame.payload).unwrap());
-                }
-                Message::End { .. } => return frames,
-                other => panic!("预期流帧或 End，实际收到：{other:?}"),
-            }
-        }
-    }
-
     pub async fn api(
         &mut self,
         method: &str,
@@ -209,30 +181,6 @@ impl Peer {
             result["status"].as_u64().unwrap(),
             serde_json::from_slice(&frame.payload).unwrap(),
         )
-    }
-
-    pub async fn command(
-        &mut self,
-        name: &str,
-        arguments: Value,
-        callback: impl FnMut(&str, &Value, &[u8]) -> CallbackReply,
-    ) -> Value {
-        let payload = serde_json::to_vec(&json!({
-            "name": name,
-            "arguments": arguments,
-        }))
-        .unwrap();
-        let frame = self
-            .call_with(
-                "command_line.execute",
-                Stage::CommandLine,
-                json!({}),
-                payload,
-                callback,
-            )
-            .await;
-        assert_eq!(result(&frame), &json!({}));
-        serde_json::from_slice(&frame.payload).unwrap()
     }
 
     pub async fn send(&mut self, frame: Frame) {

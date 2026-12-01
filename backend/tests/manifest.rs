@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cpr_key_exp::{PLUGIN_ID, PluginConfig, STATE_NAMESPACE, manifest};
+use cpr_key_exp::{PLUGIN_ID, STATE_NAMESPACE, manifest};
 use gateway_plugin_sdk::{Capability, Stage};
 use serde_json::{Value, json};
 
@@ -10,52 +10,15 @@ use crate::support::{Peer, result};
 fn author_manifest_follows_minimal_exposure_contract() {
     let manifest = manifest().expect("作者清单应通过 SDK 校验");
     assert_eq!(manifest.plugin_id().unwrap(), PLUGIN_ID);
+    assert_eq!(manifest.version.to_string(), "0.2.0");
 
     let capabilities: BTreeSet<Capability> = manifest.contributes.keys().copied().collect();
-    assert_eq!(
-        capabilities,
-        BTreeSet::from([
-            Capability::Middleware,
-            Capability::Management,
-            Capability::CommandLine,
-        ])
-    );
-
-    let middleware = manifest.contributes.get(&Capability::Middleware).unwrap();
-    assert_eq!(middleware.version, 6);
-    assert_eq!(middleware.stages, vec![Stage::Request]);
-    assert_eq!(middleware.omit_body_at, BTreeSet::from([Stage::Request]));
-    assert!(middleware.websocket_error_codes.is_empty());
+    assert_eq!(capabilities, BTreeSet::from([Capability::Management]));
+    assert_eq!(manifest.contributes[&Capability::Management].version, 2);
 
     assert_eq!(manifest.state.len(), 1);
     assert_eq!(manifest.state[0].namespace, STATE_NAMESPACE);
     assert_eq!(manifest.state[0].schema_version, 1);
-}
-
-#[test]
-fn plugin_config_validates_reject_status_code() {
-    assert_eq!(
-        PluginConfig::from_value(&json!({}))
-            .unwrap()
-            .reject_status_code,
-        403
-    );
-    assert_eq!(
-        PluginConfig::from_value(&json!({"rejectStatusCode": 401}))
-            .unwrap()
-            .reject_status_code,
-        401
-    );
-    assert_eq!(
-        PluginConfig::from_value(&json!({"rejectStatusCode": 403}))
-            .unwrap()
-            .reject_status_code,
-        403
-    );
-    assert!(PluginConfig::from_value(&json!({"rejectStatusCode": 200})).is_err());
-    assert!(PluginConfig::from_value(&json!({"rejectStatusCode": "403"})).is_err());
-    assert!(PluginConfig::from_value(&json!({"unknown": true})).is_err());
-    assert!(PluginConfig::from_value(&json!(null)).is_err());
 }
 
 #[tokio::test]
@@ -94,23 +57,6 @@ async fn registrations_match_manifest_and_keep_resources_private() {
             .all(|resource| resource["public"] == Value::Bool(false))
     );
     assert_eq!(mgmt_reg["pages"][0]["id"], "cpr-key-exp");
-
-    let cli = peer
-        .call(
-            "command_line.register",
-            Stage::Registration,
-            json!({}),
-            Vec::new(),
-        )
-        .await;
-    let cli_reg: Value = serde_json::from_slice(&cli.payload).unwrap();
-    let names: Vec<&str> = cli_reg["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|command| command["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, vec!["list", "get", "set", "clear"]);
 }
 
 #[tokio::test]
@@ -143,7 +89,7 @@ async fn binary_process_completes_stdio_handshake_and_registration() {
                 instance_id: "bin-test".to_owned(),
                 generation: 1,
                 incarnation: "bin-incarnation".to_owned(),
-                configuration: json!({ "rejectStatusCode": 403 }),
+                configuration: json!({}),
                 contributes: manifest.contributes.clone(),
             },
         }),

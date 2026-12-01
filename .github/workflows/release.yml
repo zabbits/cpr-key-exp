@@ -21,7 +21,7 @@ jobs:
   check:
     uses: ./.github/workflows/ci.yml
     with:
-      ref: ${{ inputs.tag || github.ref }}
+      ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
   build:
     needs: check
@@ -42,7 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
       - name: Validate plugin version
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -85,7 +86,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: plugin-*
@@ -96,11 +98,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          release_flags=(--latest)
+          cat dist/*.sha256 > dist/checksums.txt
+          release_flags=()
           if [[ "$RELEASE_TAG" == *-* ]]; then
             release_flags=(--prerelease --latest=false)
           fi
-          gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 \
+          gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 dist/checksums.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Key 过期期限 $RELEASE_TAG" --notes-file release/notes.md \
+            --title "Key 过期记录 $RELEASE_TAG" --notes-file release/notes.md \
             "${release_flags[@]}"

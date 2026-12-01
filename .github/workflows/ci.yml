@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: frontend/package.json
@@ -49,3 +50,8 @@ jobs:
         run: cargo install --locked --git https://github.com/zyycn/codex-proxy-rs.git --rev 82cb91e1af1460fb53c90f9c2dc47ebfaf2f74ce codex-proxy-plugin-cli
       - name: Build installable package
         run: bash scripts/package x86_64-unknown-linux-gnu
+      - name: Verify iframe entry uses classic script
+        run: |
+          html="$(tar -xOzf dist/*.tar.gz web/index.html)"
+          grep -Fq '<script defer src="./app.js"></script>' <<<"$html"
+          ! grep -Fq 'type="module"' <<<"$html"

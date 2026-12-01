@@ -20,7 +20,7 @@ case "$plugin_target" in
 esac
 
 pnpm --dir frontend build
-cargo build --release --locked --target "$plugin_target" --manifest-path backend/Cargo.toml
+cargo build --release --locked --target "$plugin_target" --target-dir backend/target --manifest-path backend/Cargo.toml
 
 mkdir -p dist
 "$plugin_cli" package \

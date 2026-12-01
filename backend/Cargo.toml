@@ -1,6 +1,6 @@
 [package]
 name = "cpr-key-exp"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -8,7 +8,7 @@ autotests = false
 rust-version = "1.99.1"
 
 [[test]]
-name = "key_expiration"
+name = "cpr_key_exp"
 path = "tests/main.rs"
 
 [dependencies]
