@@ -10,7 +10,6 @@
 - 预编译安装包支持以下平台：
   - `x86_64-unknown-linux-gnu`
   - `aarch64-unknown-linux-gnu`
-  - `aarch64-apple-darwin`
 
 ## 安装
 
@@ -62,4 +61,4 @@ bash scripts/package aarch64-unknown-linux-gnu
 bash scripts/package aarch64-apple-darwin
 ```
 
-打包完成后，安装包和对应的 `.sha256` 校验文件会输出在 `dist/` 目录下。推送与 `plugin.json` 版本一致的 tag（例如 `v0.1.0`）会自动触发 GitHub Actions 构建三平台安装包并发布 Release。
+打包完成后，安装包和对应的 `.sha256` 校验文件会输出在 `dist/` 目录下。推送与 `plugin.json` 版本一致的 tag（例如 `v0.1.0`）会自动触发 GitHub Actions 构建 Linux（`x86_64` / `aarch64`）安装包并发布 Release。
