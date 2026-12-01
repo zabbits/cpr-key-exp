@@ -10,7 +10,7 @@ use crate::support::{Peer, result};
 fn author_manifest_follows_minimal_exposure_contract() {
     let manifest = manifest().expect("作者清单应通过 SDK 校验");
     assert_eq!(manifest.plugin_id().unwrap(), PLUGIN_ID);
-    assert_eq!(manifest.version.to_string(), "0.2.0");
+    assert_eq!(manifest.version.to_string(), "0.1.0");
 
     let capabilities: BTreeSet<Capability> = manifest.contributes.keys().copied().collect();
     assert_eq!(capabilities, BTreeSet::from([Capability::Management]));

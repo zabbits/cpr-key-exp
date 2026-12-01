@@ -105,5 +105,5 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 dist/checksums.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Key 过期记录 $RELEASE_TAG" --notes-file release/notes.md \
+            --title "cpr-key-exp $RELEASE_TAG" --notes-file release/notes.md \
             "${release_flags[@]}"

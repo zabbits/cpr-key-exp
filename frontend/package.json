@@ -1,7 +1,7 @@
 {
-  "name": "@zabbits/cpr-key-exp-frontend",
+  "name": "cpr-key-exp-frontend",
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@12.18.0",
   "engines": {
