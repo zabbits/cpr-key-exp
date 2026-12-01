@@ -1,0 +1,38 @@
+[package]
+name = "cpr-key-exp"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+autotests = false
+rust-version = "1.99.1"
+
+[[test]]
+name = "key_expiration"
+path = "tests/main.rs"
+
+[dependencies]
+gateway-plugin-sdk = { git = "https://github.com/zyycn/codex-proxy-rs.git", rev = "82cb91e1af1460fb53c90f9c2dc47ebfaf2f74ce", features = ["io"] }
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+tokio = { version = "1.52.3", default-features = false, features = ["io-std", "macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1.52.3", default-features = false, features = ["io-util", "process", "test-util"] }
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = 10 }
+redundant_clone = { level = "deny", priority = 9 }
+needless_collect = { level = "deny", priority = 8 }
+
+[profile.release]
+debug = false
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+panic = "abort"

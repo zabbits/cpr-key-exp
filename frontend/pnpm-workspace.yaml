@@ -1,0 +1,6 @@
+autoInstallPeers: false
+
+# Git 依赖按锁文件固定版本，允许其 prepack 构建产物。
+allowBuilds:
+  '@codex-proxy/ui@git+https://github.com/zyycn/codex-proxy-ui.git': true
+  '@codex-proxy/ui': true

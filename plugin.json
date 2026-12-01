@@ -1,0 +1,100 @@
+{
+  "manifestVersion": 2,
+  "name": "cpr-key-exp",
+  "displayName": "Key 过期期限",
+  "publisher": "zabbits",
+  "version": "0.1.0",
+  "description": "为 Client Key 设置过期期限，到期后在请求中间件层即时拦截调用",
+  "license": "Apache-2.0",
+  "author": "zabbits",
+  "engines": {
+    "codex-proxy-rs": ">=3.56.0, <4.0.0"
+  },
+  "main": "bin/plugin",
+  "runtime": "trustedProcess",
+  "icon": "assets/icon.svg",
+  "contributes": {
+    "middleware": {
+      "version": 6,
+      "stages": [
+        "request"
+      ],
+      "inputFormats": [
+        "openai",
+        "chat_completions",
+        "anthropic",
+        "genai"
+      ],
+      "outputFormats": [
+        "openai",
+        "chat_completions",
+        "anthropic",
+        "genai"
+      ],
+      "omitBodyAt": [
+        "request"
+      ]
+    },
+    "management": {
+      "version": 2
+    },
+    "command_line": {}
+  },
+  "configurationSchema": {
+    "type": "object",
+    "properties": {
+      "rejectStatusCode": {
+        "type": "integer",
+        "title": "过期拦截状态码",
+        "description": "Key 过期后拦截 HTTP 请求返回的状态码，支持 401 或 403",
+        "enum": [
+          401,
+          403
+        ],
+        "default": 403
+      }
+    },
+    "additionalProperties": false
+  },
+  "resources": {
+    "assets/icon.svg": "image/svg+xml",
+    "web/index.html": "text/html",
+    "web/app.js": "text/javascript",
+    "web/app.css": "text/css"
+  },
+  "state": [
+    {
+      "namespace": "key_expirations",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "required": [
+          "expiresAtMs",
+          "updatedAtMs"
+        ],
+        "properties": {
+          "expiresAtMs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          },
+          "updatedAtMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "maximumRecords": 10000,
+      "maximumBytes": 4194304,
+      "maximumValueBytes": 1024,
+      "migratesFrom": []
+    }
+  ]
+}
