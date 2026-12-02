@@ -1,5 +1,8 @@
 # cpr-key-exp
 
+> [!NOTE]
+> **项目已归档**：[codex-proxy-rs](https://github.com/zyycn/codex-proxy-rs) 从 `v3.58.0` 起已原生内置 Client Key 有效期管理（支持起止时间配置、状态展示及请求准入拦截），不再需要通过本插件实现同类功能。本仓库停止后续维护，仅作为 `3.37.0 ~ 3.57.x` 旧版本兼容或 `management v2` 插件开发参考保留。
+
 一个给 [codex-proxy-rs](https://github.com/zyycn/codex-proxy-rs) 用的小插件，用来在管理后台里记录和查看每个 Client Key 的过期时间。
 
 插件只做记录和展示：不会拦截请求，也不会修改网关里 Key 原本的启用或停用状态，更不会读取 Key 的明文内容。安装启用后，后台会多出一个 `cpr-key-exp` 管理页面，以卡片形式脱敏展示各个 Key，可以直接设置、调整或清除到期时间。
