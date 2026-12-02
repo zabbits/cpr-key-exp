@@ -3,7 +3,7 @@
   "name": "cpr-key-exp",
   "displayName": "Key 过期记录",
   "publisher": "zabbits",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "仅记录并展示 Client Key 的过期时间，不拦截请求也不修改 Key 状态",
   "license": "Apache-2.0",
   "author": "zabbits",
